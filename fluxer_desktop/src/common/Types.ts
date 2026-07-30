@@ -259,6 +259,28 @@ export interface SwitchInstanceUrlOptions {
 	desktopHandoffCode?: string | null;
 }
 
+export interface DiscoverInstanceOptions {
+	instanceUrl: string;
+}
+
+export interface ElectronNetFetchRequest {
+	url: string;
+	method?: string;
+	headers?: Record<string, string>;
+	body?: string | null;
+	bodyEncoding?: 'utf8' | 'base64';
+	timeoutMs?: number;
+}
+
+export interface ElectronNetFetchResponse {
+	ok: boolean;
+	status: number;
+	statusText: string;
+	headers: Record<string, string>;
+	body: string;
+	bodyEncoding: 'utf8' | 'base64';
+}
+
 export type MediaAccessType = 'microphone' | 'camera' | 'screen' | 'audio-capture';
 export type MediaAccessStatus = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown';
 export type InputMonitoringPermissionStatus = 'granted' | 'denied' | 'not-determined' | 'unsupported';
@@ -785,6 +807,9 @@ export interface ElectronAPI {
 	passkeyAuthenticate: (options: PublicKeyCredentialRequestOptionsJSON) => Promise<AuthenticationResponseJSON>;
 	passkeyRegister: (options: PublicKeyCredentialCreationOptionsJSON) => Promise<RegistrationResponseJSON>;
 	switchInstanceUrl: (options: SwitchInstanceUrlOptions) => Promise<void>;
+	discoverInstance: (options: DiscoverInstanceOptions) => Promise<unknown>;
+	electronNetFetch: (request: ElectronNetFetchRequest) => Promise<ElectronNetFetchResponse>;
+	registerInstanceCorsHosts: (hosts: Array<string>) => Promise<void>;
 	consumeDesktopHandoffCode: () => Promise<string | null>;
 	virtmic: VirtmicApi;
 	nativeAudio: NativeAudioApi;

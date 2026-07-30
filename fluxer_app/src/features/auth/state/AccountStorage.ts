@@ -5,6 +5,7 @@ import {
 	normalizeInstanceRegistration,
 	type RuntimeConfigSnapshot,
 } from '@app/features/app/state/RuntimeConfig';
+import {makeAccountKeyFromParts} from '@app/features/auth/utils/AccountKey';
 import {getProtectedIndexedDB, getProtectedLocalStorage} from '@app/features/platform/state/ProtectedWebStorage';
 import {Logger} from '@app/features/platform/utils/AppLogger';
 import type {CustomStatus} from '@app/features/user/state/CustomStatus';
@@ -44,6 +45,8 @@ export interface AccountPresenceIntent {
 
 export interface StoredAccount {
 	userId: string;
+	/** Composite instance+user identity; preferred lookup key going forward. */
+	accountKey?: string;
 	token: string | null;
 	userData?: UserData;
 	presenceIntent?: AccountPresenceIntent | null;
@@ -206,8 +209,15 @@ class AccountStorage {
 	private normalizeRecord(record: StoredAccount): StoredAccount {
 		const managed = record.managedStorageData ?? record.localStorageData ?? {};
 		const managedSnapshot = this.cloneStorageSnapshot(managed);
+		const accountKey =
+			record.accountKey ??
+			makeAccountKeyFromParts({
+				userId: record.userId,
+				instance: record.instance,
+			});
 		return {
 			userId: record.userId,
+			accountKey,
 			token: record.token,
 			userData: this.cloneUserData(record.userData),
 			presenceIntent: this.clonePresenceIntent(record.presenceIntent),
@@ -289,8 +299,15 @@ class AccountStorage {
 
 	private sanitizeRecord(record: StoredAccount): StoredAccount {
 		const managedSnapshot = this.cloneStorageSnapshot(record.managedStorageData ?? record.localStorageData ?? {});
+		const accountKey =
+			record.accountKey ??
+			makeAccountKeyFromParts({
+				userId: record.userId,
+				instance: record.instance,
+			});
 		return {
 			userId: record.userId,
+			accountKey,
 			token: record.token,
 			userData: this.cloneUserData(record.userData),
 			presenceIntent: this.clonePresenceIntent(record.presenceIntent),

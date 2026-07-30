@@ -491,6 +491,23 @@ export interface ElectronAPI {
 	passkeyAuthenticate?(options: unknown, requestContext?: {pin?: string}): Promise<AuthenticationResponseJSON>;
 	onRpcNavigate?(callback: (path: string) => void): () => void;
 	switchInstanceUrl?(options: {instanceUrl: string; desktopHandoffCode?: string | null}): Promise<void>;
+	discoverInstance?(options: {instanceUrl: string}): Promise<unknown>;
+	electronNetFetch?(request: {
+		url: string;
+		method?: string;
+		headers?: Record<string, string>;
+		body?: string | null;
+		bodyEncoding?: 'utf8' | 'base64';
+		timeoutMs?: number;
+	}): Promise<{
+		ok: boolean;
+		status: number;
+		statusText: string;
+		headers: Record<string, string>;
+		body: string;
+		bodyEncoding: 'utf8' | 'base64';
+	}>;
+	registerInstanceCorsHosts?(hosts: Array<string>): Promise<void>;
 	consumeDesktopHandoffCode?(): Promise<string | null>;
 	getOpenH264Status?(): Promise<OpenH264Status>;
 	setOpenH264Enabled?(enabled: boolean): Promise<OpenH264Status>;

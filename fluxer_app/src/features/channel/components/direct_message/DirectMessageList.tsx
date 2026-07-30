@@ -5,6 +5,9 @@ import {ConfirmModal} from '@app/features/app/components/dialogs/ConfirmModal';
 import {LongPressable} from '@app/features/app/components/LongPressable';
 import {PREMIUM_PRODUCT_NAME} from '@app/features/app/config/I18nDisplayConstants';
 import {useRovingFocusList} from '@app/features/app/hooks/useRovingFocusList';
+import RuntimeConfig from '@app/features/app/state/RuntimeConfig';
+import UnifiedClientController from '@app/features/auth/state/UnifiedClientController';
+import UnifiedClientSettings from '@app/features/auth/state/UnifiedClientSettings';
 import {PersonalNotesPurgeFailedModal} from '@app/features/channel/components/alerts/PersonalNotesPurgeFailedModal';
 import {CreateDMBottomSheet} from '@app/features/channel/components/bottomsheets/CreateDMBottomSheet';
 import {
@@ -128,7 +131,9 @@ const ClickableItem = observer(
 );
 export const DMList = observer(() => {
 	const {i18n} = useLingui();
-	const dmChannels = Channels.dmChannels;
+	const unifiedEnabled = UnifiedClientSettings.enabled;
+	const unifiedEntries = UnifiedClientController.unifiedDmChannels;
+	const dmChannels = unifiedEnabled ? unifiedEntries.map((entry) => entry.channel) : Channels.dmChannels;
 	const location = useLocation();
 	const isFriendsTab = location.pathname === Routes.ME;
 	const currentUser = Users.currentUser;
@@ -229,6 +234,33 @@ export const DMList = observer(() => {
 		[requestPurgePersonalNotes],
 	);
 	const filteredDmChannels = useMemo(() => getSortedDmChannels(dmChannels, currentUserId), [dmChannels, currentUserId]);
+	const unifiedEntryByChannelId = useMemo(() => {
+		if (!unifiedEnabled) return null;
+		const map = new Map<string, (typeof unifiedEntries)[number]>();
+		for (const entry of unifiedEntries) {
+			map.set(entry.channel.id, entry);
+		}
+		return map;
+	}, [unifiedEnabled, unifiedEntries]);
+	const openUnifiedOrLocalChannel = useCallback(
+		(channelId: string) => {
+			const entry = unifiedEntryByChannelId?.get(channelId);
+			if (entry && unifiedEnabled) {
+				void UnifiedClientController.openUnifiedDm(entry, (id) => {
+					NavigationCommands.selectChannel(ME, id);
+					if (MobileLayout.isMobileLayout()) {
+						LayoutCommands.updateMobileLayoutState(false, true);
+					}
+				});
+				return;
+			}
+			NavigationCommands.selectChannel(ME, channelId);
+			if (MobileLayout.isMobileLayout()) {
+				LayoutCommands.updateMobileLayoutState(false, true);
+			}
+		},
+		[unifiedEnabled, unifiedEntryByChannelId],
+	);
 	const dmListNavigationRef = useRovingFocusList<HTMLDivElement>({
 		focusableSelector: '[data-dm-list-focus-item="true"]',
 		orientation: 'vertical',
@@ -424,11 +456,18 @@ export const DMList = observer(() => {
 						)}
 						{filteredDmChannels.map((channel) => {
 							const isSelected = highlightedChannelId === channel.id;
+							const unifiedEntry = unifiedEntryByChannelId?.get(channel.id);
 							return (
 								<DMListItem
-									key={channel.id}
+									key={unifiedEntry ? `${unifiedEntry.accountKey}:${channel.id}` : channel.id}
 									channel={channel}
 									isSelected={isSelected}
+									onNavigate={unifiedEnabled ? () => openUnifiedOrLocalChannel(channel.id) : undefined}
+									instanceDomain={
+										unifiedEnabled && unifiedEntry && unifiedEntry.instanceId !== RuntimeConfig.localInstanceDomain
+											? unifiedEntry.instanceId
+											: undefined
+									}
 									data-flx="channel.direct-message.dm-list.dm-list-item"
 								/>
 							);
@@ -643,11 +682,18 @@ export const DMList = observer(() => {
 					>
 						{filteredDmChannels.map((channel) => {
 							const isSelected = highlightedChannelId === channel.id;
+							const unifiedEntry = unifiedEntryByChannelId?.get(channel.id);
 							return (
 								<DMListItem
-									key={channel.id}
+									key={unifiedEntry ? `${unifiedEntry.accountKey}:${channel.id}` : channel.id}
 									channel={channel}
 									isSelected={isSelected}
+									onNavigate={unifiedEnabled ? () => openUnifiedOrLocalChannel(channel.id) : undefined}
+									instanceDomain={
+										unifiedEnabled && unifiedEntry && unifiedEntry.instanceId !== RuntimeConfig.localInstanceDomain
+											? unifiedEntry.instanceId
+											: undefined
+									}
 									data-flx="channel.direct-message.dm-list.dm-list-item--2"
 								/>
 							);

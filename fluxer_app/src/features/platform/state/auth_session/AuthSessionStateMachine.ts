@@ -20,6 +20,7 @@ export type SessionState = ValueOf<typeof SessionState>;
 
 export interface Account {
 	userId: string;
+	accountKey?: string;
 	token: string;
 	userData?: UserData;
 	presenceIntent?: AccountPresenceIntent | null;

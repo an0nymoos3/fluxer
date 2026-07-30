@@ -325,6 +325,7 @@ class RuntimeConfig {
 		this.currentDefaultsHash = null;
 		this.appPublic = normalizeAppPublicConfig(snapshot.appPublic);
 		applyDocumentBranding(this.appPublic);
+		this.registerDesktopCorsForSnapshot(snapshot);
 	}
 
 	getSnapshot(): RuntimeConfigSnapshot {
@@ -434,6 +435,32 @@ class RuntimeConfig {
 	async connectToEndpoint(input: string): Promise<void> {
 		const connectId = ++this._connectSeq;
 		const apiEndpoint = this.normalizeEndpoint(input);
+		const electronApi = typeof window !== 'undefined' ? window.electron : undefined;
+		const isCrossOriginTarget = (() => {
+			try {
+				return new URL(apiEndpoint).origin !== window.location.origin;
+			} catch {
+				return true;
+			}
+		})();
+		if (electronApi) {
+			if (typeof electronApi.discoverInstance !== 'function') {
+				if (isCrossOriginTarget) {
+					throw new Error(
+						'This desktop build cannot connect to other instances without --app-url. Rebuild or update the desktop app.',
+					);
+				}
+			} else {
+				const discovery = (await electronApi.discoverInstance({
+					instanceUrl: apiEndpoint,
+				})) as InstanceDiscoveryResponse;
+				if (connectId !== this._connectSeq) {
+					return;
+				}
+				this.updateFromInstance(discovery);
+				return;
+			}
+		}
 		const wellKnownUrl = this.buildWellKnownUrl(apiEndpoint);
 		const response = await http.get<InstanceDiscoveryResponse>(wellKnownUrl);
 		if (connectId !== this._connectSeq) {
@@ -443,6 +470,34 @@ class RuntimeConfig {
 			throw new Error(`Failed to reach ${wellKnownUrl} (${response.status})`);
 		}
 		this.updateFromInstance(response.body);
+	}
+
+	/** Register Electron CORS hosts for a snapshot's endpoints (desktop multi-backend). */
+	registerDesktopCorsForSnapshot(snapshot: RuntimeConfigSnapshot): void {
+		const electronApi = typeof window !== 'undefined' ? window.electron : undefined;
+		if (!electronApi || typeof electronApi.registerInstanceCorsHosts !== 'function') {
+			return;
+		}
+		const hosts = new Set<string>();
+		for (const endpoint of [
+			snapshot.apiEndpoint,
+			snapshot.apiPublicEndpoint,
+			snapshot.gatewayEndpoint,
+			snapshot.mediaEndpoint,
+			snapshot.staticCdnEndpoint,
+			snapshot.webAppEndpoint,
+		]) {
+			if (!endpoint) continue;
+			try {
+				const url = new URL(endpoint);
+				hosts.add(url.port ? `${url.hostname}:${url.port}` : url.hostname);
+			} catch {
+				// ignore malformed
+			}
+		}
+		if (hosts.size > 0) {
+			void electronApi.registerInstanceCorsHosts(Array.from(hosts));
+		}
 	}
 
 	private buildWellKnownUrl(apiEndpoint: string): string {
@@ -516,6 +571,7 @@ class RuntimeConfig {
 			this.appPublic = appPublic;
 		});
 		applyDocumentBranding(appPublic);
+		this.registerDesktopCorsForSnapshot(this.getSnapshot());
 	}
 
 	private assertCodeVersion(instanceVersion: number): void {

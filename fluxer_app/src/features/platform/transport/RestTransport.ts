@@ -305,9 +305,9 @@ function looksAbsolute(path: string): boolean {
 
 function isOffOrigin(url: string): boolean {
 	try {
-		return new URL(url).origin !== window.location.origin;
+		return new URL(url, window.location.href).origin !== window.location.origin;
 	} catch {
-		return false;
+		return true;
 	}
 }
 
@@ -456,7 +456,136 @@ function synthesizePacingReply<T>(_plan: Plan, hit: {until: number; note?: strin
 	};
 }
 
+function getElectronNetFetch():
+	| NonNullable<Window['electron']>['electronNetFetch']
+	| undefined {
+	return typeof window !== 'undefined' ? window.electron?.electronNetFetch : undefined;
+}
+
+function bodyShapeToNetFetchPayload(
+	body: BodyShape,
+): {body: string | null; bodyEncoding: 'utf8' | 'base64'} | null {
+	switch (body.tag) {
+		case 'empty':
+			return {body: null, bodyEncoding: 'utf8'};
+		case 'json':
+		case 'urlencoded':
+			return {body: body.payload, bodyEncoding: 'utf8'};
+		case 'form':
+		case 'opaque':
+			// Multipart / binary blobs stay on XHR + CORS rewrite.
+			return null;
+	}
+}
+
+async function performElectronNetFetch(plan: Plan, handle: RestRequestHandle): Promise<TransportOutcome> {
+	const netFetch = getElectronNetFetch();
+	if (!netFetch) {
+		return {status: 'transport-error', error: new Error('Electron net fetch unavailable')};
+	}
+	const payload = bodyShapeToNetFetchPayload(plan.body);
+	if (!payload) {
+		return performXhrTransport(plan, handle);
+	}
+	const externalSignal = handle.abortController.signal;
+	if (externalSignal.aborted) {
+		return {status: 'aborted', error: new DOMException('Request aborted', 'AbortError')};
+	}
+	try {
+		const response = await netFetch({
+			url: plan.url,
+			method: plan.method,
+			headers: plan.headers,
+			body: payload.body,
+			bodyEncoding: payload.bodyEncoding,
+			timeoutMs: plan.timeoutMs > 0 ? plan.timeoutMs : undefined,
+		});
+		if (externalSignal.aborted) {
+			return {status: 'aborted', error: new DOMException('Request aborted', 'AbortError')};
+		}
+		const headers = {...response.headers};
+		const reply = decodeNetFetchReply(response, plan.parse, headers);
+		const sudoToken = headers[SUDO_HEADER] ?? headers[SUDO_HEADER.toLowerCase()];
+		const receivedSudoToken = sudoToken !== undefined ? sudoToken : plan.sudoApplied ? null : undefined;
+		return {status: 'reply', reply, receivedSudoToken};
+	} catch (error) {
+		if (externalSignal.aborted) {
+			return {status: 'aborted', error: new DOMException('Request aborted', 'AbortError')};
+		}
+		const message = error instanceof Error ? error.message : String(error);
+		if (message.toLowerCase().includes('abort')) {
+			return {status: 'aborted', error: new DOMException('Request aborted', 'AbortError')};
+		}
+		return {status: 'transport-error', error: error instanceof Error ? error : new Error(message)};
+	}
+}
+
+function decodeNetFetchReply(
+	response: {
+		ok: boolean;
+		status: number;
+		statusText: string;
+		body: string;
+		bodyEncoding: 'utf8' | 'base64';
+	},
+	parse: RestResponseFormat,
+	headers: Record<string, string>,
+): RestResponse {
+	const base = {
+		ok: response.ok,
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	};
+	if (parse === 'none' || response.status === 204) {
+		return {...base, body: undefined};
+	}
+	if (parse === 'binary') {
+		const bytes =
+			response.bodyEncoding === 'base64'
+				? Uint8Array.from(atob(response.body), (c) => c.charCodeAt(0))
+				: new TextEncoder().encode(response.body);
+		return {...base, body: new Blob([bytes])};
+	}
+	const text =
+		response.bodyEncoding === 'base64'
+			? new TextDecoder().decode(Uint8Array.from(atob(response.body), (c) => c.charCodeAt(0)))
+			: response.body;
+	const wantsJson =
+		parse === 'json' || (parse === 'auto' && (headers['content-type'] ?? '').includes('application/json'));
+	if (!wantsJson) {
+		return {...base, body: text, text};
+	}
+	if (!text) {
+		return {...base, body: undefined, text: ''};
+	}
+	try {
+		const body: unknown = JSON.parse(text);
+		return {...base, body, text};
+	} catch {
+		return {...base, body: text, text};
+	}
+}
+
 function performTransport(plan: Plan, handle: RestRequestHandle): Promise<TransportOutcome> {
+	const netFetch = getElectronNetFetch();
+	if (isOffOrigin(plan.url) && bodyShapeToNetFetchPayload(plan.body) !== null) {
+		if (netFetch) {
+			return performElectronNetFetch(plan, handle);
+		}
+		if (typeof window !== 'undefined' && window.electron) {
+			return Promise.resolve({
+				status: 'transport-error',
+				error: new Error(
+					'This desktop build cannot reach other instances without --app-url. Rebuild or update the desktop app.',
+				),
+			});
+		}
+	}
+	return performXhrTransport(plan, handle);
+}
+
+function performXhrTransport(plan: Plan, handle: RestRequestHandle): Promise<TransportOutcome> {
 	return new Promise<TransportOutcome>((resolve) => {
 		const xhr = new XMLHttpRequest();
 		const finishWithReply = () => {

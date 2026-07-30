@@ -19,6 +19,9 @@ import {
 	relaunchDesktopApp,
 	setDesktopWindowBehaviorSettings,
 } from '@app/features/ui/utils/DesktopWindowBehaviorUtils';
+import UnifiedClientController from '@app/features/auth/state/UnifiedClientController';
+import UnifiedClientSettings from '@app/features/auth/state/UnifiedClientSettings';
+import SessionManager from '@app/features/platform/state/AuthSession';
 import {guessPlatform, isDesktop, isNativeLinux, isNativeMacOS} from '@app/features/ui/utils/NativeUtils';
 import type {DesktopWindowBehaviorSettings} from '@app/types/electron.d';
 import {msg} from '@lingui/core/macro';
@@ -64,6 +67,7 @@ const DesktopSettingsTab: React.FC = observer(() => {
 	const isLinux = isNativeLinux(platform);
 	useLayoutEffect(() => {
 		let mounted = true;
+		UnifiedClientSettings.hydrate();
 		const initDesktopSettings = async () => {
 			if (!isDesktop()) {
 				if (mounted) {
@@ -197,6 +201,33 @@ const DesktopSettingsTab: React.FC = observer(() => {
 					</>
 				)}
 			</SettingsSection>
+			{isDesktop() && (
+				<SettingsSection
+					id="desktop-unified-client"
+					title={<Trans>Accounts</Trans>}
+					data-flx="user.desktop-settings-tab.unified-client-section"
+				>
+					<Switch
+						label={<Trans>Unified client</Trans>}
+						description={
+							SessionManager.accounts.length < 2 ? (
+								<Trans>Add at least two accounts to show DMs and communities from all of them together.</Trans>
+							) : (
+								<Trans>
+									Show DMs from every logged-in account in one list. Opening a conversation uses that account
+									automatically.
+								</Trans>
+							)
+						}
+						value={UnifiedClientSettings.enabled}
+						disabled={SessionManager.accounts.length < 2}
+						onChange={(value) => {
+							UnifiedClientController.setEnabled(value);
+						}}
+						data-flx="user.desktop-settings-tab.switch.unified-client"
+					/>
+				</SettingsSection>
+			)}
 		</SettingsTabContainer>
 	);
 });

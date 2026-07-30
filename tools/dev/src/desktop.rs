@@ -5,6 +5,7 @@ use crate::paths::{DESKTOP_DIR, ROOT};
 use crate::proc::{PNPM_INSTALL_ENV, RunOptions, run_command};
 use anyhow::{Context, Result, bail};
 use std::env;
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -14,6 +15,7 @@ use url::Url;
 const CANARY_APP_NAME: &str = "Fluxer Canary";
 const CANARY_BUNDLE_ID: &str = "app.fluxer.canary";
 const CANARY_RPC_PORT: u16 = 21864;
+const CANARY_WEB_APP_URL: &str = "https://web.canary.fluxer.app";
 const MACOS_DEV_ELECTRON_USAGE_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "NSMicrophoneUsageDescription",
@@ -195,12 +197,45 @@ pub fn package_desktop(args: &[String]) -> Result<()> {
     .map(drop)
 }
 
-pub fn run_desktop(app_url: &str, extra_args: &[String], build: bool) -> Result<()> {
+pub async fn run_desktop(app_url: &str, extra_args: &[String], build: bool) -> Result<()> {
+    let app_url = resolve_desktop_run_app_url(app_url).await?;
     install_desktop()?;
     if build {
         build_desktop(false)?;
     }
-    run_desktop_process(app_url, extra_args)
+    println!("Starting desktop against {app_url}");
+    run_desktop_process(&app_url, extra_args)
+}
+
+/// Recover `--app-url` / `--no-build` when pnpm forwards a bare `--`, which makes clap treat
+/// subsequent flags as trailing electron args instead of `desktop run` options.
+pub fn peel_desktop_run_cli_args(
+    app_url: String,
+    no_build: bool,
+    extra_args: Vec<String>,
+) -> (String, bool, Vec<String>) {
+    let mut app_url = app_url;
+    let mut no_build = no_build;
+    let mut remaining = Vec::new();
+    let mut args = extra_args.into_iter().filter(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--app-url=") {
+            app_url = value.to_owned();
+            continue;
+        }
+        if arg == "--app-url" {
+            if let Some(value) = args.next() {
+                app_url = value;
+            }
+            continue;
+        }
+        if arg == "--no-build" {
+            no_build = true;
+            continue;
+        }
+        remaining.push(arg);
+    }
+    (app_url, no_build, remaining)
 }
 
 pub async fn run_desktop_canary(
@@ -426,6 +461,68 @@ fn is_local_app_url(raw: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Prefer the requested URL when reachable. If the default local stack is down, fall back to Canary
+/// so `pnpm dev:desktop:run` works without `pnpm dev` for multi-backend / remote-shell workflows.
+pub async fn resolve_desktop_run_app_url(raw: &str) -> Result<String> {
+    let app_url = normalize_desktop_app_url(raw)?;
+    if is_local_app_url(&app_url) {
+        if local_app_url_is_reachable(&app_url) {
+            return Ok(app_url);
+        }
+        let fallback = normalize_desktop_app_url(CANARY_WEB_APP_URL)?;
+        if public_app_url_is_reachable(&fallback).await {
+            println!(
+                "Local app URL {app_url} is not reachable; falling back to {fallback}.\n\
+Start `pnpm dev` if you want the local client shell, or pass --app-url explicitly."
+            );
+            return Ok(fallback);
+        }
+        bail!(
+            "desktop app URL {app_url} is not reachable (connection refused), and fallback {fallback} is also unreachable.\n\
+Start the local stack with `pnpm dev`, or pass a reachable --app-url."
+        );
+    }
+    ensure_desktop_app_url_reachable(&app_url).await?;
+    Ok(app_url)
+}
+
+async fn ensure_desktop_app_url_reachable(app_url: &str) -> Result<()> {
+    let reachable = if is_local_app_url(app_url) {
+        local_app_url_is_reachable(app_url)
+    } else {
+        public_app_url_is_reachable(app_url).await
+    };
+    if reachable {
+        return Ok(());
+    }
+    if is_local_app_url(app_url) {
+        bail!(
+            "desktop app URL {app_url} is not reachable (connection refused).\n\
+Start the local stack first with `pnpm dev`, wait until http://localhost:8088 responds, then re-run `pnpm dev:desktop:run`.\n\
+Or point desktop at a remote build without the local stack:\n\
+  pnpm dev:desktop:run --app-url {CANARY_WEB_APP_URL}"
+        );
+    }
+    bail!("desktop app URL {app_url} is not reachable")
+}
+
+fn local_app_url_is_reachable(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let port = url.port_or_known_default().unwrap_or(80);
+    let address = format!("{host}:{port}");
+    address
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut addrs| addrs.next())
+        .map(|addr| std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok())
+        .unwrap_or(false)
+}
+
 async fn public_app_url_is_reachable(raw: &str) -> bool {
     let Ok(base_url) = normalize_desktop_app_url(raw) else {
         return false;
@@ -556,6 +653,43 @@ mod tests {
             LOCAL_APP_URL
         );
         assert!(normalize_desktop_app_url("wss://dev.example.test").is_err());
+    }
+
+    #[test]
+    fn detects_local_desktop_app_urls() {
+        assert!(is_local_app_url(LOCAL_APP_URL));
+        assert!(is_local_app_url("http://127.0.0.1:8088"));
+        assert!(!is_local_app_url("https://web.canary.fluxer.app"));
+    }
+
+    #[test]
+    fn peels_app_url_flags_forwarded_after_bare_dash_dash() {
+        let (app_url, no_build, extra) = peel_desktop_run_cli_args(
+            LOCAL_APP_URL.to_owned(),
+            false,
+            vec![
+                "--".to_owned(),
+                "--no-build".to_owned(),
+                "--app-url".to_owned(),
+                "https://web.canary.fluxer.app".to_owned(),
+                "--fluxer-log-renderer-console".to_owned(),
+            ],
+        );
+        assert_eq!(app_url, "https://web.canary.fluxer.app");
+        assert!(no_build);
+        assert_eq!(extra, vec!["--fluxer-log-renderer-console".to_owned()]);
+    }
+
+    #[test]
+    fn peels_equals_form_app_url_flag() {
+        let (app_url, no_build, extra) = peel_desktop_run_cli_args(
+            LOCAL_APP_URL.to_owned(),
+            false,
+            vec!["--app-url=https://web.canary.fluxer.app".to_owned()],
+        );
+        assert_eq!(app_url, "https://web.canary.fluxer.app");
+        assert!(!no_build);
+        assert!(extra.is_empty());
     }
 
     #[test]

@@ -11,10 +11,13 @@ import type {
 	DesktopTroubleshootingSettings,
 	DesktopVoiceDebugEventSinkEntry,
 	DesktopWindowBehaviorSettings,
+	DiscoverInstanceOptions,
 	DisplayMediaPortalSurfacePreference,
 	DisplayMediaRequestInfo,
 	DownloadFileResult,
 	ElectronAPI,
+	ElectronNetFetchRequest,
+	ElectronNetFetchResponse,
 	GetDesktopSourcesOptions,
 	GlobalKeybindTriggeredEvent,
 	GlobalKeyEvent,
@@ -487,6 +490,12 @@ const api: ElectronAPI = {
 	): Promise<RegistrationResponseJSON> => ipcRenderer.invoke('passkey-register', options, requestContext),
 	switchInstanceUrl: (options: SwitchInstanceUrlOptions): Promise<void> =>
 		ipcRenderer.invoke('switch-instance-url', options),
+	discoverInstance: (options: DiscoverInstanceOptions): Promise<unknown> =>
+		ipcRenderer.invoke('discover-instance', options),
+	electronNetFetch: (request: ElectronNetFetchRequest): Promise<ElectronNetFetchResponse> =>
+		ipcRenderer.invoke('electron-net-fetch', request),
+	registerInstanceCorsHosts: (hosts: Array<string>): Promise<void> =>
+		ipcRenderer.invoke('register-instance-cors-hosts', hosts),
 	consumeDesktopHandoffCode: (): Promise<string | null> => ipcRenderer.invoke('consume-desktop-handoff-code'),
 	toggleDevTools: (): void => {
 		ipcRenderer.send('toggle-devtools');

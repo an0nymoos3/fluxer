@@ -10,7 +10,10 @@ import {
 } from '@electron/common/DesktopConfig';
 import type {
 	ClipboardWriteFileResult,
+	DiscoverInstanceOptions,
 	DownloadFileResult,
+	ElectronNetFetchRequest,
+	ElectronNetFetchResponse,
 	MediaAccessType,
 	SwitchInstanceUrlOptions,
 	TrayPresenceStatus,
@@ -23,6 +26,13 @@ import {
 	updateTrayRuntimeState,
 } from '@electron/main/DesktopTray';
 import {downloadFile} from '@electron/main/FileDownloads';
+import {
+	assertValidFluxerInstance,
+	discoverInstance,
+	electronNetFetch,
+	normalizeInstanceOrigin,
+	registerInstanceCorsHosts,
+} from '@electron/main/InstanceNetwork';
 import {
 	type LinuxAppearanceSnapshot,
 	type LinuxAppearanceSubscription,
@@ -94,57 +104,8 @@ interface TrayRuntimeStateUpdate {
 
 let pendingDesktopHandoffCode: string | null = null;
 
-function normalizeInstanceOrigin(rawUrl: string): string {
-	const trimmed = rawUrl.trim();
-	if (!trimmed) {
-		throw new Error('Instance URL is required');
-	}
-	let candidate = trimmed;
-	if (!/^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//.test(candidate)) {
-		candidate = `https://${candidate}`;
-	}
-	let url: URL;
-	try {
-		url = new URL(candidate);
-	} catch {
-		throw new Error('Invalid instance URL');
-	}
-	if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-		throw new Error('Instance URL must use http or https');
-	}
-	return url.origin;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object';
-}
-
-function isValidWellKnownPayload(payload: unknown): boolean {
-	if (!isRecord(payload)) {
-		return false;
-	}
-	if (!('endpoints' in payload)) {
-		return false;
-	}
-	const endpoints = (
-		payload as {
-			endpoints?: unknown;
-		}
-	).endpoints;
-	if (!endpoints || typeof endpoints !== 'object') {
-		return false;
-	}
-	const api = (
-		endpoints as {
-			api?: unknown;
-		}
-	).api;
-	const gateway = (
-		endpoints as {
-			gateway?: unknown;
-		}
-	).gateway;
-	return typeof api === 'string' && typeof gateway === 'string';
 }
 
 function normalizeDesktopWindowBehaviorUpdate(value: unknown): Partial<DesktopWindowBehaviorSettings> {
@@ -190,37 +151,22 @@ function getActiveMiddleClickAutoscroll(): boolean {
 	return process.platform === 'linux' && hasEnabledBlinkFeature(MIDDLE_CLICK_AUTOSCROLL_BLINK_FEATURE);
 }
 
-async function assertValidFluxerInstance(instanceOrigin: string): Promise<void> {
-	const url = new URL('/.well-known/fluxer', instanceOrigin).toString();
-	const controller = new AbortController();
-	const timeout = setTimeout(() => controller.abort(), 5000);
-	try {
-		const response = await fetch(url, {
-			method: 'GET',
-			headers: {
-				Accept: 'application/json',
-			},
-			signal: controller.signal,
-		});
-		if (!response.ok) {
-			throw new Error(`HTTP ${response.status}`);
-		}
-		const payload = (await response.json()) as unknown;
-		if (!isValidWellKnownPayload(payload)) {
-			throw new Error('Malformed discovery document');
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Not a valid Fluxer instance (${message})`);
-	} finally {
-		clearTimeout(timeout);
-	}
-}
-
 export function registerIpcHandlers(): void {
 	registerVoiceDebugEventSinkPopoutIpcHandlers();
 	registerVoiceBackgroundMediaCacheHandlers();
+	ipcMain.handle('discover-instance', async (_event, options: DiscoverInstanceOptions): Promise<unknown> => {
+		return await discoverInstance(options);
+	});
+	ipcMain.handle('electron-net-fetch', async (_event, request: ElectronNetFetchRequest): Promise<ElectronNetFetchResponse> => {
+		return await electronNetFetch(request);
+	});
+	ipcMain.handle('register-instance-cors-hosts', (_event, hosts: unknown): void => {
+		if (!Array.isArray(hosts)) return;
+		registerInstanceCorsHosts(hosts.filter((host): host is string => typeof host === 'string'));
+	});
 	ipcMain.handle('switch-instance-url', async (_event, options: SwitchInstanceUrlOptions): Promise<void> => {
+		// Legacy escape hatch: reload the shell onto an instance web app.
+		// Prefer discoverInstance + in-process RuntimeConfig.applySnapshot for multi-backend.
 		const instanceOrigin = normalizeInstanceOrigin(options.instanceUrl);
 		await assertValidFluxerInstance(instanceOrigin);
 		const mainWindow = getMainWindow();

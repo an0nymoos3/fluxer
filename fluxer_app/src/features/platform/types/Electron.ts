@@ -443,6 +443,25 @@ export interface ElectronAPI {
 	onDisplayMediaRequested?: (callback: (requestId: string, info: DisplayMediaRequestInfo) => void) => () => void;
 	onDisplayMediaPortalEmpty?: (callback: (requestId: string) => void) => () => void;
 	selectDisplayMediaSource: (requestId: string, sourceId: string | null, withAudio: boolean) => void;
+	switchInstanceUrl?: (options: {instanceUrl: string; desktopHandoffCode?: string | null}) => Promise<void>;
+	discoverInstance?: (options: {instanceUrl: string}) => Promise<unknown>;
+	electronNetFetch?: (request: {
+		url: string;
+		method?: string;
+		headers?: Record<string, string>;
+		body?: string | null;
+		bodyEncoding?: 'utf8' | 'base64';
+		timeoutMs?: number;
+	}) => Promise<{
+		ok: boolean;
+		status: number;
+		statusText: string;
+		headers: Record<string, string>;
+		body: string;
+		bodyEncoding: 'utf8' | 'base64';
+	}>;
+	registerInstanceCorsHosts?: (hosts: Array<string>) => Promise<void>;
+	consumeDesktopHandoffCode?: () => Promise<string | null>;
 	virtmic: VirtmicApi;
 	nativeAudio: NativeAudioApi;
 	voiceEngine?: VoiceEngineV2BridgeApi;

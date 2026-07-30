@@ -329,7 +329,9 @@ export class AuthSessionManager {
 			return;
 		}
 		const existingAccount = this._snapshot.context.accounts.get(currentUserId);
-		const instance = this.deps.getRuntimeSnapshot();
+		// Prefer the account's already-known instance snapshot. After add-account retargets
+		// RuntimeConfig to another backend, getRuntimeSnapshot() would be the wrong host.
+		const instance = existingAccount?.instance ?? this.deps.getRuntimeSnapshot();
 		const presenceIntent = this.deps.captureLocalPresenceIntent() ?? existingAccount?.presenceIntent ?? null;
 		await this.deps.accountStorage.stashAccountData(
 			currentUserId,

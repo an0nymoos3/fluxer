@@ -173,6 +173,10 @@ async function bootstrapApp(): Promise<void> {
 	void StatusPage.checkIncidents();
 	StatusPage.startPolling();
 	await AccountManager.bootstrap();
+	const {default: UnifiedClientController} = await loadLazyModule(
+		() => import('@app/features/auth/state/UnifiedClientController'),
+	);
+	UnifiedClientController.hydrate();
 	setupHttp();
 	initializeEmojiParser();
 	await resumePendingDesktopHandoffLogin(getElectronAPI, authenticationCommands);

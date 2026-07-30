@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import {InstanceBadge} from '@app/features/app/components/shared/InstanceBadge';
 import Accessibility, {DMMessagePreviewMode} from '@app/features/accessibility/state/Accessibility';
 import {LongPressable} from '@app/features/app/components/LongPressable';
 import {getChannelUnreadState} from '@app/features/app/components/layout/utils/ChannelUnreadState';
@@ -88,6 +89,10 @@ const CLOSE_DIRECT_MESSAGE_WITH_DESCRIPTOR = msg({
 interface DMListItemProps {
 	channel: Channel;
 	isSelected: boolean;
+	/** When set, used instead of the default DM navigation (unified multi-account). */
+	onNavigate?: () => void;
+	/** Instance hostname badge for unified inbox rows. */
+	instanceDomain?: string;
 }
 
 interface ResolvedDMListItemProps extends DMListItemProps {
@@ -123,6 +128,8 @@ const ResolvedDMListItem = observer(function ResolvedDMListItem({
 	isSelected,
 	isGroupDM,
 	recipient,
+	onNavigate,
+	instanceDomain,
 }: ResolvedDMListItemProps) {
 	const {i18n} = useLingui();
 	const recipientId = recipient?.id || '';
@@ -205,8 +212,12 @@ const ResolvedDMListItem = observer(function ResolvedDMListItem({
 	});
 	const handleNavigate = useCallback(() => {
 		preloadChannelNow();
+		if (onNavigate) {
+			onNavigate();
+			return;
+		}
 		handlers.navigateTo();
-	}, [handlers.navigateTo, preloadChannelNow]);
+	}, [handlers.navigateTo, onNavigate, preloadChannelNow]);
 	const mobileMenuGroups = buildMobileMenuGroups({
 		channel,
 		recipient,
@@ -408,6 +419,13 @@ const ResolvedDMListItem = observer(function ResolvedDMListItem({
 										dataFlx="channel.direct-message.dm-list-item.dm-item-name-text"
 										data-flx="channel.direct-message.dm-list-item.resolved-dm-list-item.dm-list-item-name-text"
 									/>
+									{instanceDomain ? (
+										<InstanceBadge
+											instanceDomain={instanceDomain}
+											size="small"
+											data-flx="channel.direct-message.dm-list-item.instance-badge"
+										/>
+									) : null}
 									{!isGroupDM && isBotDM && (
 										<UserTag
 											className={styles.dmItemUserTag}
@@ -572,6 +590,13 @@ const ResolvedDMListItem = observer(function ResolvedDMListItem({
 									dataFlx="channel.direct-message.dm-list-item.dm-item-name-text--2"
 									data-flx="channel.direct-message.dm-list-item.resolved-dm-list-item.dm-list-item-name-text--2"
 								/>
+								{instanceDomain ? (
+									<InstanceBadge
+										instanceDomain={instanceDomain}
+										size="small"
+										data-flx="channel.direct-message.dm-list-item.instance-badge--2"
+									/>
+								) : null}
 								{!isGroupDM && isBotDM && (
 									<UserTag
 										className={styles.dmItemUserTag}

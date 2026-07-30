@@ -6,8 +6,8 @@ use fluxer_dev::cassandra::{
     apply_schema, compute_diff, render_target_schema, verify_schema, write_diff_file,
 };
 use fluxer_dev::desktop::{
-    build_desktop, install_desktop, package_desktop, run_desktop, run_desktop_canary,
-    smoke_build_desktop, typecheck_desktop,
+    build_desktop, install_desktop, package_desktop, peel_desktop_run_cli_args, run_desktop,
+    run_desktop_canary, smoke_build_desktop, typecheck_desktop,
 };
 use fluxer_dev::env::merge_default_env_with_current;
 use fluxer_dev::manifest::{DEV_PROXY_PORT, LOCAL_APP_URL};
@@ -314,15 +314,24 @@ async fn main() -> Result<()> {
                 no_build,
                 extra_args,
             } => {
-                let extra_args: Vec<_> = extra_args.into_iter().filter(|arg| arg != "--").collect();
-                run_desktop(&app_url, &extra_args, !no_build)?;
+                let (app_url, no_build, extra_args) =
+                    peel_desktop_run_cli_args(app_url, no_build, extra_args);
+                run_desktop(&app_url, &extra_args, !no_build).await?;
             }
             DesktopCommand::Canary {
                 app_url,
                 no_build,
                 extra_args,
             } => {
-                let extra_args: Vec<_> = extra_args.into_iter().filter(|arg| arg != "--").collect();
+                let (app_url_from_extra, no_build, extra_args) =
+                    peel_desktop_run_cli_args(String::new(), no_build, extra_args);
+                let app_url = app_url.or_else(|| {
+                    if app_url_from_extra.is_empty() {
+                        None
+                    } else {
+                        Some(app_url_from_extra)
+                    }
+                });
                 run_desktop_canary(app_url.as_deref(), &extra_args, !no_build).await?;
             }
             DesktopCommand::ExecDisclaimed { program, args } => {

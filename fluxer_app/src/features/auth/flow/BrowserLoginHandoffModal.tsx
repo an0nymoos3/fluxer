@@ -2,10 +2,11 @@
 
 import * as Modal from '@app/features/app/components/dialogs/Modal';
 import {EXAMPLE_DOMAIN, EXAMPLE_URL, PRODUCT_NAME} from '@app/features/app/config/I18nDisplayConstants';
-import RuntimeConfig from '@app/features/app/state/RuntimeConfig';
+import RuntimeConfig, {type RuntimeConfigSnapshot} from '@app/features/app/state/RuntimeConfig';
 import * as AuthenticationCommands from '@app/features/auth/commands/AuthenticationCommands';
 import styles from '@app/features/auth/flow/BrowserLoginHandoffModal.module.css';
 import {HandoffCodeDisplay} from '@app/features/auth/flow/HandoffCodeDisplay';
+import AccountManager from '@app/features/auth/state/AccountManager';
 import type {LoginSuccessPayload} from '@app/features/auth/state/AuthFlow';
 import {Button} from '@app/features/ui/button/Button';
 import * as ModalCommands from '@app/features/ui/commands/ModalCommands';
@@ -37,6 +38,11 @@ const INSTANCE_URL_DESCRIPTOR = msg({
 	message: 'Instance URL',
 	comment: 'Short label in the authentication browser login handoff modal. Keep the tone plain and specific.',
 });
+const DESKTOP_SHELL_OUTDATED_DESCRIPTOR = msg({
+	message:
+		'This desktop build cannot talk to other instances without reloading. Rebuild or update the desktop app, then try again.',
+	comment: 'Shown when Electron is missing discoverInstance IPC needed for multi-backend login.',
+});
 
 interface BrowserLoginHandoffModalProps {
 	onSuccess: (payload: LoginSuccessPayload) => Promise<void>;
@@ -63,24 +69,35 @@ const BrowserLoginHandoffModal = observer(
 	({onSuccess, targetWebAppUrl, prefillEmail}: BrowserLoginHandoffModalProps) => {
 		const {i18n} = useLingui();
 		const electronApi = getElectronAPI();
-		const switchInstanceUrl = electronApi?.switchInstanceUrl;
-		const canSwitchInstanceUrl = typeof switchInstanceUrl === 'function';
+		const canDiscoverRemotely = typeof electronApi?.discoverInstance === 'function';
+		const canSelectInstance = canDiscoverRemotely || isElectronShell();
 		const currentWebAppUrl = RuntimeConfig.webAppBaseUrl;
 		const [instanceUrl, setInstanceUrl] = useState(() => targetWebAppUrl ?? currentWebAppUrl);
 		const [instanceUrlError, setInstanceUrlError] = useState<string | null>(null);
 		const [handoffCode, setHandoffCode] = useState<string | null>(null);
 		const [handoffExpiresAt, setHandoffExpiresAt] = useState<string | null>(null);
 		const [isGenerating, setIsGenerating] = useState(false);
+		const [isConnectingInstance, setIsConnectingInstance] = useState(false);
 		const [error, setError] = useState<string | null>(null);
 		const pollingRef = useRef(false);
 		const completedRef = useRef(false);
+		const previousSnapshotRef = useRef<RuntimeConfigSnapshot | null>(null);
+		const switchedInstanceRef = useRef(false);
 		const instanceUrlHelper = useMemo(
 			() =>
-				canSwitchInstanceUrl
+				canSelectInstance
 					? i18n._(THE_URL_OF_THE_INSTANCE_YOU_WANT_TO_DESCRIPTOR, {productName: PRODUCT_NAME})
 					: null,
-			[canSwitchInstanceUrl, i18n.locale],
+			[canSelectInstance, i18n.locale],
 		);
+		const restorePreviousInstanceIfNeeded = useCallback(() => {
+			if (!switchedInstanceRef.current || !previousSnapshotRef.current) {
+				return;
+			}
+			RuntimeConfig.applySnapshot(previousSnapshotRef.current);
+			switchedInstanceRef.current = false;
+			previousSnapshotRef.current = null;
+		}, []);
 		const generateCode = useCallback(async () => {
 			setIsGenerating(true);
 			setError(null);
@@ -100,6 +117,13 @@ const BrowserLoginHandoffModal = observer(
 			void generateCode();
 		}, [generateCode]);
 		useEffect(() => {
+			return () => {
+				if (!completedRef.current) {
+					restorePreviousInstanceIfNeeded();
+				}
+			};
+		}, [restorePreviousInstanceIfNeeded]);
+		useEffect(() => {
 			if (!handoffCode || completedRef.current) return;
 			pollingRef.current = true;
 			const timer = setInterval(async () => {
@@ -110,6 +134,9 @@ const BrowserLoginHandoffModal = observer(
 						pollingRef.current = false;
 						completedRef.current = true;
 						const userData = AuthenticationCommands.authResponseUserToUserData(result.user);
+						// Keep the target instance snapshot — do not restore the previous one.
+						switchedInstanceRef.current = false;
+						previousSnapshotRef.current = null;
 						await onSuccess({
 							token: result.token,
 							userId: result.user_id,
@@ -132,12 +159,55 @@ const BrowserLoginHandoffModal = observer(
 			setInstanceUrl(e.target.value);
 			setInstanceUrlError(null);
 		}, []);
+		const connectToSelectedInstance = useCallback(async (origin: string): Promise<string> => {
+			if (isElectronShell() && typeof getElectronAPI()?.discoverInstance !== 'function') {
+				throw new Error(i18n._(DESKTOP_SHELL_OUTDATED_DESCRIPTOR));
+			}
+			// Preserve the currently signed-in account against its real instance before we retarget APIs.
+			await AccountManager.stashCurrentAccount();
+			if (!previousSnapshotRef.current) {
+				previousSnapshotRef.current = RuntimeConfig.getSnapshot();
+			}
+			await RuntimeConfig.connectToEndpoint(origin);
+			switchedInstanceRef.current = true;
+			return RuntimeConfig.webAppBaseUrl || origin;
+		}, [i18n]);
+		const handleClose = useCallback(() => {
+			if (!completedRef.current) {
+				restorePreviousInstanceIfNeeded();
+			}
+			ModalCommands.pop();
+		}, [restorePreviousInstanceIfNeeded]);
 		const handleOpenBrowser = useCallback(async () => {
 			const fallbackUrl = targetWebAppUrl || currentWebAppUrl;
 			let baseUrl = fallbackUrl;
-			if (canSwitchInstanceUrl && instanceUrl.trim()) {
+			let codeForLogin = handoffCode;
+			if (canSelectInstance && instanceUrl.trim()) {
 				try {
-					baseUrl = normalizeInstanceOrigin(instanceUrl);
+					const selectedOrigin = normalizeInstanceOrigin(instanceUrl);
+					if (selectedOrigin !== window.location.origin) {
+						setIsConnectingInstance(true);
+						setInstanceUrlError(null);
+						try {
+							baseUrl = await connectToSelectedInstance(selectedOrigin);
+							// Handoff must be issued by the target instance API after connect.
+							pollingRef.current = false;
+							completedRef.current = false;
+							const result = await AuthenticationCommands.initiateDesktopHandoff();
+							codeForLogin = result.code;
+							setHandoffCode(result.code);
+							setHandoffExpiresAt(result.expires_at);
+						} catch (connectError) {
+							restorePreviousInstanceIfNeeded();
+							const detail = connectError instanceof Error ? connectError.message : String(connectError);
+							setInstanceUrlError(detail);
+							return;
+						} finally {
+							setIsConnectingInstance(false);
+						}
+					} else {
+						baseUrl = selectedOrigin;
+					}
 				} catch {
 					setInstanceUrlError(
 						i18n._(INVALID_INSTANCE_URL_TRY_SOMETHING_LIKE_OR_DESCRIPTOR, {
@@ -147,40 +217,33 @@ const BrowserLoginHandoffModal = observer(
 					);
 					return;
 				}
-				if (baseUrl !== window.location.origin && handoffCode) {
-					try {
-						await switchInstanceUrl({
-							instanceUrl: baseUrl,
-							desktopHandoffCode: handoffCode,
-						});
-					} catch (switchError) {
-						const detail = switchError instanceof Error ? switchError.message : String(switchError);
-						setInstanceUrlError(detail);
-					}
-					return;
-				}
 			}
 			const loginUrl = new URL('/login', baseUrl);
 			loginUrl.searchParams.set('handoff', '1');
+			if (codeForLogin) {
+				loginUrl.searchParams.set('code', codeForLogin);
+			}
 			if (prefillEmail) {
 				loginUrl.searchParams.set('email', prefillEmail);
 			}
 			await openExternalUrl(loginUrl.toString());
 		}, [
-			canSwitchInstanceUrl,
+			canSelectInstance,
+			connectToSelectedInstance,
 			currentWebAppUrl,
 			handoffCode,
 			i18n,
 			instanceUrl,
 			prefillEmail,
-			switchInstanceUrl,
+			restorePreviousInstanceIfNeeded,
 			targetWebAppUrl,
 		]);
+		const busy = isGenerating || isConnectingInstance;
 		return (
 			<Modal.Root
 				size="small"
 				centered
-				onClose={ModalCommands.pop}
+				onClose={handleClose}
 				data-flx="auth.flow.browser-login-handoff-modal.modal-root"
 			>
 				<Modal.Header
@@ -192,7 +255,7 @@ const BrowserLoginHandoffModal = observer(
 						<Modal.Description data-flx="auth.flow.browser-login-handoff-modal.description">
 							<Trans>Open your browser, sign in, then enter the code below to link your account.</Trans>
 						</Modal.Description>
-						{canSwitchInstanceUrl ? (
+						{canSelectInstance ? (
 							<div
 								className={styles.codeInputSection}
 								data-flx="auth.flow.browser-login-handoff-modal.code-input-section"
@@ -202,7 +265,7 @@ const BrowserLoginHandoffModal = observer(
 									value={instanceUrl}
 									onChange={handleInstanceUrlChange}
 									error={instanceUrlError ?? undefined}
-									disabled={isGenerating}
+									disabled={busy}
 									autoComplete="url"
 									placeholder={EXAMPLE_DOMAIN}
 									footer={
@@ -219,7 +282,7 @@ const BrowserLoginHandoffModal = observer(
 						<HandoffCodeDisplay
 							code={handoffCode}
 							expiresAt={handoffExpiresAt}
-							isGenerating={isGenerating}
+							isGenerating={busy}
 							error={error}
 							onRetry={generateCode}
 							data-flx="auth.flow.browser-login-handoff-modal.handoff-code-display"
@@ -237,8 +300,8 @@ const BrowserLoginHandoffModal = observer(
 				<Modal.Footer data-flx="auth.flow.browser-login-handoff-modal.modal-footer">
 					<Button
 						variant="secondary"
-						onClick={ModalCommands.pop}
-						disabled={isGenerating}
+						onClick={handleClose}
+						disabled={busy}
 						data-flx="auth.flow.browser-login-handoff-modal.button.pop"
 					>
 						<Trans>Cancel</Trans>
@@ -246,7 +309,7 @@ const BrowserLoginHandoffModal = observer(
 					<Button
 						variant="primary"
 						onClick={handleOpenBrowser}
-						submitting={isGenerating}
+						submitting={busy}
 						data-flx="auth.flow.browser-login-handoff-modal.button.open-browser"
 					>
 						<ArrowSquareOutIcon
@@ -261,6 +324,10 @@ const BrowserLoginHandoffModal = observer(
 		);
 	},
 );
+
+function isElectronShell(): boolean {
+	return typeof window !== 'undefined' && window.electron != null;
+}
 
 export function showBrowserLoginHandoffModal(
 	onSuccess: (payload: LoginSuccessPayload) => Promise<void>,

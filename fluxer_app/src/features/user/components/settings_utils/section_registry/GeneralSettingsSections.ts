@@ -63,6 +63,10 @@ const DESKTOP_WINDOW_DESCRIPTOR = msg({
 	message: 'Desktop window',
 	comment: 'Settings section label for desktop window behavior.',
 });
+const UNIFIED_CLIENT_DESCRIPTOR = msg({
+	message: 'Unified client',
+	comment: 'Settings section label for the desktop unified multi-account inbox mode.',
+});
 const DEVELOPER_MODE_DESCRIPTOR = msg({
 	message: 'Developer mode',
 	comment: 'Settings section label for client developer mode.',
@@ -123,6 +127,13 @@ export const generalSettingsSections = [
 		id: 'desktop-window',
 		tabType: 'desktop_settings',
 		label: DESKTOP_WINDOW_DESCRIPTOR,
+		keywords: [],
+		isAdvanced: false,
+	},
+	{
+		id: 'desktop-unified-client',
+		tabType: 'desktop_settings',
+		label: UNIFIED_CLIENT_DESCRIPTOR,
 		keywords: [],
 		isAdvanced: false,
 	},
